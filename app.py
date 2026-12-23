@@ -1,52 +1,123 @@
-import os
 import pandas as pd
 import streamlit as st
+from streamlit_gsheets import GSheetsConnection
 
-st.title("💸 Catatan Pengeluaran Harian")
+st.set_page_config(
+    page_title="DompetKu - Catatan Keuangan", page_icon="💰", layout="wide"
+)
+st.title("💰 DompetKu: Catatan Pemasukan & Pengeluaran")
 
-FILE_DATA = "pengeluaran.csv"
+# Koneksi ke Google Sheets
+conn = st.connection("gsheets", type=GSheetsConnection)
 
-# Bikin file penyimpanan kalau belum ada
-if not os.path.exists(FILE_DATA):
-    df_awal = pd.DataFrame(
-        columns=["Tanggal", "Kategori", "Keterangan", "Jumlah"]
-    )
-    df_awal.to_csv(FILE_DATA, index=False)
 
-# Form input di halaman web
-with st.form("form_pengeluaran", clear_on_submit=True):
-    tanggal = st.date_input("Tanggal")
-    kategori = st.selectbox(
-        "Kategori", ["Makan & Minum", "Transportasi", "Belanja", "Lainnya"]
-    )
-    keterangan = st.text_input("Keterangan (contoh: Kopi susu)")
-    jumlah = st.number_input("Jumlah (Rp)", min_value=0, step=1000)
+def ambil_data():
+    # ttl=0 biar data selalu fresh tiap ada transaksi baru
+    return conn.read(worksheet="Sheet1", ttl=0).dropna(how="all")
 
-    submit = st.form_submit_button("Simpan Catatan")
 
-    if submit and jumlah > 0:
-        data_baru = pd.DataFrame(
-            [[tanggal, kategori, keterangan, jumlah]],
-            columns=["Tanggal", "Kategori", "Keterangan", "Jumlah"],
+df = ambil_data()
+
+# --- SIDEBAR: FORM INPUT ---
+with st.sidebar:
+    st.header("➕ Tambah Transaksi Baru")
+    with st.form("form_transaksi", clear_on_submit=True):
+        tanggal = st.date_input("Tanggal")
+        tipe = st.radio(
+            "Jenis Transaksi", ["Pengeluaran", "Pemasukan"], horizontal=True
         )
-        data_baru.to_csv(FILE_DATA, mode="a", header=False, index=False)
-        st.success("Catatan berhasil disimpan!")
+        kategori = st.selectbox(
+            "Kategori",
+            [
+                "Makan & Minum",
+                "Transportasi",
+                "Belanja & Hiburan",
+                "Tagihan",
+                "Gaji / Uang Saku",
+                "Bonus / Lainnya",
+            ],
+        )
+        keterangan = st.text_input("Keterangan")
+        jumlah = st.number_input("Nominal (Rp)", min_value=0, step=1000)
 
-# Baca dan tampilkan data
-df = pd.read_csv(FILE_DATA)
+        submit = st.form_submit_button(
+            "Simpan Transaksi", use_container_width=True
+        )
 
+        if submit and jumlah > 0:
+            data_baru = pd.DataFrame(
+                [[str(tanggal), tipe, kategori, keterangan, jumlah]],
+                columns=[
+                    "Tanggal",
+                    "Tipe",
+                    "Kategori",
+                    "Keterangan",
+                    "Jumlah",
+                ],
+            )
+            df_update = pd.concat([df, data_baru], ignore_index=True)
+            conn.update(worksheet="Sheet1", data=df_update)
+            st.success("Tersimpan ke Google Sheets!")
+            st.rerun()
+
+# --- AREA UTAMA ---
 if not df.empty:
-    st.subheader("📊 Ringkasan Pengeluaran")
-    total = df["Jumlah"].sum()
-    st.metric(label="Total Keluar", value=f"Rp {total:,.0f}")
+    df["Jumlah"] = pd.to_numeric(df["Jumlah"], errors="coerce").fillna(0)
+    df["Tanggal_dt"] = pd.to_datetime(df["Tanggal"])
+    df["Bulan"] = df["Tanggal_dt"].dt.strftime("%Y-%m")
 
-    # Grafik per kategori
-    grafik = df.groupby("Kategori")["Jumlah"].sum()
-    st.bar_chart(grafik)
+    daftar_bulan = ["Semua Bulan"] + sorted(
+        df["Bulan"].unique().tolist(), reverse=True
+    )
+    pilihan_bulan = st.selectbox("📅 Filter Periode Bulan:", daftar_bulan)
 
-    # Tabel riwayat
-    st.subheader("📝 Riwayat Transaksi")
-    st.dataframe(df, width="stretch")
+    df_tampil = (
+        df[df["Bulan"] == pilihan_bulan].copy()
+        if pilihan_bulan != "Semua Bulan"
+        else df.copy()
+    )
+
+    total_masuk = df_tampil[df_tampil["Tipe"] == "Pemasukan"]["Jumlah"].sum()
+    total_keluar = df_tampil[df_tampil["Tipe"] == "Pengeluaran"][
+        "Jumlah"
+    ].sum()
+    sisa_saldo = total_masuk - total_keluar
+
+    col1, col2, col3 = st.columns(3)
+    col1.metric("💵 Total Pemasukan", f"Rp {total_masuk:,.0f}")
+    col2.metric("💸 Total Pengeluaran", f"Rp {total_keluar:,.0f}")
+    col3.metric(
+        "💳 Sisa Saldo",
+        f"Rp {sisa_saldo:,.0f}",
+        delta=f"Rp {sisa_saldo:,.0f}",
+    )
+
+    st.divider()
+    kiri, kanan = st.columns([1, 1.3])
+
+    with kiri:
+        st.subheader("📊 Grafik Pengeluaran")
+        df_keluar = df_tampil[df_tampil["Tipe"] == "Pengeluaran"]
+        if not df_keluar.empty:
+            st.bar_chart(
+                df_keluar.groupby("Kategori")["Jumlah"].sum(), color="#ff4b4b"
+            )
+        else:
+            st.info("Belum ada data pengeluaran di periode ini.")
+
+    with kanan:
+        st.subheader("📝 Riwayat Transaksi")
+        tabel_bersih = df_tampil[
+            ["Tanggal", "Tipe", "Kategori", "Keterangan", "Jumlah"]
+        ]
+        st.dataframe(tabel_bersih, width="stretch", hide_index=True)
+
+        if st.button("🗑️ Hapus Transaksi Terakhir"):
+            df_hapus = df.iloc[:-1][
+                ["Tanggal", "Tipe", "Kategori", "Keterangan", "Jumlah"]
+            ]
+            conn.update(worksheet="Sheet1", data=df_hapus)
+            st.warning("Transaksi terakhir dihapus!")
+            st.rerun()
 else:
-    st.info("Belum ada catatan pengeluaran. Yuk mulai input di atas!")
-
+    st.info("👈 Belum ada data nih! Tambahin transaksi lewat menu sebelah kiri.")
