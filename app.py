@@ -5,20 +5,41 @@ from streamlit_gsheets import GSheetsConnection
 st.set_page_config(
     page_title="DompetKu - Catatan Keuangan", page_icon="💰", layout="wide"
 )
+
+# --- SISTEM KUNCI PASSWORD ---
+if "sudah_login" not in st.session_state:
+    st.session_state["sudah_login"] = False
+
+if not st.session_state["sudah_login"]:
+    st.title("🔒 DompetKu Terkunci")
+    st.write("Masukkan password untuk mengakses catatan keuangan.")
+
+    with st.form("form_login"):
+        pwd_input = st.text_input("Password", type="password")
+        masuk = st.form_submit_button("Buka DompetKu")
+
+        if masuk:
+            if pwd_input == st.secrets["app_password"]:
+                st.session_state["sudah_login"] = True
+                st.rerun()
+            else:
+                st.error("❌ Password salah, coba lagi!")
+
+    st.stop()  # Menghentikan kode di bawahnya sebelum login berhasil
+
+# --- HALAMAN UTAMA (SETELAH LOGIN) ---
 st.title("💰 DompetKu: Catatan Pemasukan & Pengeluaran")
 
-# Koneksi ke Google Sheets
 conn = st.connection("gsheets", type=GSheetsConnection)
 
 
 def ambil_data():
-    # ttl=0 biar data selalu fresh tiap ada transaksi baru
     return conn.read(worksheet="Sheet1", ttl=0).dropna(how="all")
 
 
 df = ambil_data()
 
-# --- SIDEBAR: FORM INPUT ---
+# --- SIDEBAR: FORM INPUT & LOGOUT ---
 with st.sidebar:
     st.header("➕ Tambah Transaksi Baru")
     with st.form("form_transaksi", clear_on_submit=True):
@@ -60,6 +81,11 @@ with st.sidebar:
             st.success("Tersimpan ke Google Sheets!")
             st.rerun()
 
+    st.divider()
+    if st.button("🚪 Kunci / Logout", use_container_width=True):
+        st.session_state["sudah_login"] = False
+        st.rerun()
+
 # --- AREA UTAMA ---
 if not df.empty:
     df["Jumlah"] = pd.to_numeric(df["Jumlah"], errors="coerce").fillna(0)
@@ -78,9 +104,7 @@ if not df.empty:
     )
 
     total_masuk = df_tampil[df_tampil["Tipe"] == "Pemasukan"]["Jumlah"].sum()
-    total_keluar = df_tampil[df_tampil["Tipe"] == "Pengeluaran"][
-        "Jumlah"
-    ].sum()
+    total_keluar = df_tampil[df_tampil["Tipe"] == "Pengeluaran"]["Jumlah"].sum()
     sisa_saldo = total_masuk - total_keluar
 
     col1, col2, col3 = st.columns(3)
@@ -120,4 +144,6 @@ if not df.empty:
             st.warning("Transaksi terakhir dihapus!")
             st.rerun()
 else:
-    st.info("👈 Belum ada data nih! Tambahin transaksi lewat menu sebelah kiri.")
+    st.info(
+        "👈 Belum ada data nih! Tambahin transaksi lewat menu sebelah kiri."
+    )
